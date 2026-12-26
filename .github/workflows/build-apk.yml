@@ -27,7 +27,7 @@ jobs:
       APP: ${{ inputs.app || 'holdstill' }}
       # لازم يكون على مستوى الـjob: اللي بيتكتب في $GITHUB_ENV بيسري على الخطوات
       # اللي بعده بس، فلو حطيته في خطوة التنزيل البناء مش هيلاقي الـtoolchain.
-      ANDROID_SDK_HOME: ${{ runner.temp }}/android-sdk
+      ANDROID_SDK_HOME: ${{ github.workspace }}/.android-sdk
     steps:
       - uses: actions/checkout@v4
 
