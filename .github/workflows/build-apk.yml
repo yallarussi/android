@@ -1,17 +1,14 @@
 name: build-apk
 
-# يبني APK موقّع ويطلعه artifact (وعلى الـrelease بيرفعه معاه).
+# يبني APK موقّع لكل مجلد في apps/ (أو لمجلد واحد لو اتحدد)، ويطلع لكل واحد أرتيفاكت لوحده.
 # من غير الـsecrets الـworkflow بيفشل ويقول السبب — مش بيطلع APK غير موقّع ويكمّل.
+# ولو تطبيق واحد فشل، الـrun كله يفشل — مش خمسة ناجحين وواحد صامت.
 
 on:
   workflow_dispatch:
     inputs:
       app:
-        description: 'مجلد التطبيق تحت apps/'
-        required: true
-        default: 'holdstill'
-      name:
-        description: 'اسم ملف الـAPK (من غير .apk) — سيبه فاضي تاخد اسم المجلد'
+        description: 'اسم مجلد واحد تحت apps/ (سيبه فاضي تبني كلهم)'
         required: false
         default: ''
   release:
@@ -21,12 +18,36 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  list:
     runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.l.outputs.apps }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: l
+        env:
+          ONLY: ${{ inputs.app }}
+        run: |
+          if [ -n "$ONLY" ]; then
+            [ -f "apps/$ONLY/AndroidManifest.xml" ] || { echo "::error title=مفيش التطبيق::apps/$ONLY مش موجود أو مفيهوش AndroidManifest.xml"; exit 1; }
+            echo "apps=$(printf '["%s"]' "$ONLY")" >> "$GITHUB_OUTPUT"
+          else
+            list=$(ls -d apps/*/ 2>/dev/null | xargs -r -n1 basename | while read -r a; do
+              [ -f "apps/$a/AndroidManifest.xml" ] && echo "$a"
+            done | jq -R . | jq -s -c .)
+            [ "$list" != "[]" ] || { echo "::error title=مفيش تطبيقات::apps/ مفيهوش ولا مجلد فيه AndroidManifest.xml"; exit 1; }
+            echo "apps=$list" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.list.outputs.apps) }}
     env:
-      APP: ${{ inputs.app || 'holdstill' }}
-      # لازم يكون على مستوى الـjob: اللي بيتكتب في $GITHUB_ENV بيسري على الخطوات
-      # اللي بعده بس، فلو حطيته في خطوة التنزيل البناء مش هيلاقي الـtoolchain.
+      APP: ${{ matrix.app }}
       ANDROID_SDK_HOME: ${{ github.workspace }}/.android-sdk
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +71,15 @@ jobs:
             exit 1
           fi
 
+      - name: تأكد إن نسخة التطبيق مكتوبة
+        if: matrix.app != 'smoke'
+        run: |
+          # من غير versionCode/versionName المتاجر بترفض التحديثات بعدين، وبتقبل الأول بس.
+          grep -q 'android:versionCode' "apps/$APP/AndroidManifest.xml" || {
+            echo "::error title=versionCode ناقص::apps/$APP/AndroidManifest.xml مفيهوش android:versionCode"; exit 1; }
+          grep -q 'android:versionName' "apps/$APP/AndroidManifest.xml" || {
+            echo "::error title=versionName ناقص::apps/$APP/AndroidManifest.xml مفيهوش android:versionName"; exit 1; }
+
       - name: نزّل الـtoolchain
         run: bash scripts/setup-android.sh
 
@@ -66,20 +96,17 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEYSTORE_FILE: ${{ runner.temp }}/keys/keystore.jks
           KEYSTORE_ALIAS: ${{ vars.KEYSTORE_ALIAS || 'vrovik' }}
-        run: |
-          NAME="${{ inputs.name }}"
-          [ -n "$NAME" ] || NAME="$APP"
-          bash scripts/build-apk.sh "apps/$APP" "dist/$NAME.apk"
+        run: bash scripts/build-apk.sh "apps/$APP" "dist/$APP.apk"
 
       - name: اطلع الـAPK
         uses: actions/upload-artifact@v4
         with:
-          name: apk
-          path: dist/*.apk
+          name: apk-${{ matrix.app }}
+          path: dist/${{ matrix.app }}.apk
           if-no-files-found: error
 
       - name: ارفعه على الـRelease
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.apk --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "dist/$APP.apk" --clobber
