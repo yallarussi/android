@@ -114,4 +114,5 @@ jobs:
         run: |
           TAG="${{ github.event.release.tag_name }}"
           cp "dist/$APP.apk" "dist/$APP-$TAG.apk"
-          gh release upload "$TAG" "dist/$APP-$TAG.apk" --clobber
+          # من غير --clobber: لو الأصل موجود، الـrun يفشل بدل ما يكتب فوق نسخة منشورة.
+          gh release upload "$TAG" "dist/$APP-$TAG.apk"
