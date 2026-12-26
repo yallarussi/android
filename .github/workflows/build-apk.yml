@@ -1,0 +1,84 @@
+name: build-apk
+
+# يبني APK موقّع ويطلعه artifact (وعلى الـrelease بيرفعه معاه).
+# من غير الـsecrets الـworkflow بيفشل ويقول السبب — مش بيطلع APK غير موقّع ويكمّل.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'مجلد التطبيق تحت apps/'
+        required: true
+        default: 'holdstill'
+      name:
+        description: 'اسم ملف الـAPK (من غير .apk) — سيبه فاضي تاخد اسم المجلد'
+        required: false
+        default: ''
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      APP: ${{ inputs.app || 'holdstill' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: تأكد إن مفاتيح التوقيع موجودة
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          miss=0
+          if [ -z "${KEYSTORE_B64}" ]; then
+            echo "::error title=مفتاح التوقيع مش موجود::secret اسمه KEYSTORE_B64 فاضي — مفيش APK غير موقّع هيطلع من الـworkflow ده."
+            miss=1
+          fi
+          if [ -z "${KEYSTORE_PASS}" ]; then
+            echo "::error title=كلمة سر المفتاح مش موجودة::secret اسمه KEYSTORE_PASS فاضي."
+            miss=1
+          fi
+          if [ "$miss" != 0 ]; then
+            echo "حط الـsecrets من Settings → Secrets and variables → Actions (KEYSTORE_B64 = الـ.jks بترميز base64، وKEYSTORE_PASS = كلمة السر)، وبعدها شغّل الـworkflow تاني."
+            exit 1
+          fi
+
+      - name: نزّل الـtoolchain
+        run: |
+          echo "ANDROID_SDK_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
+          bash scripts/setup-android.sh
+
+      - name: فكّ المفتاح
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/keystore.jks"
+          test -s "$RUNNER_TEMP/keys/keystore.jks"
+
+      - name: ابنِ ووقّع
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEYSTORE_FILE: ${{ runner.temp }}/keys/keystore.jks
+          KEYSTORE_ALIAS: ${{ vars.KEYSTORE_ALIAS || 'vrovik' }}
+        run: |
+          NAME="${{ inputs.name }}"
+          [ -n "$NAME" ] || NAME="$APP"
+          bash scripts/build-apk.sh "apps/$APP" "dist/$NAME.apk"
+
+      - name: اطلع الـAPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: ارفعه على الـRelease
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.apk --clobber
