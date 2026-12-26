@@ -18,7 +18,29 @@ permissions:
   contents: write
 
 jobs:
+  preflight:
+    # على release: لو الوسم عنده assets بالاسم <app>-<tag>.apk خلاص، يبقى مبني — منعيدش بناءه.
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.c.outputs.skip }}
+    steps:
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if printf '%s\n' "$names" | grep -q -- "-$TAG\.apk$"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=الوسم ده مبني خلاص::\"$TAG\" عنده assets بأسماء -$TAG.apk — مش هيتعاد بناؤه. النسخة الجديدة بوسم جديد."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   list:
+    needs: preflight
+    if: always() && needs.preflight.outputs.skip != 'true'
     runs-on: ubuntu-latest
     outputs:
       apps: ${{ steps.l.outputs.apps }}
